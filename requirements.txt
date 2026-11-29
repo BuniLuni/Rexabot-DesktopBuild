@@ -1,0 +1,12 @@
+PySide6
+openai
+pyautogui
+pywin32
+pywinauto
+comtypes
+keyring
+edge-tts
+psutil
+mss
+Pillow
+sounddevice

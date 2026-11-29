@@ -1,0 +1,81 @@
+@echo off
+setlocal
+title Building Rexa
+cd /d "%~dp0"
+
+echo ==================================================
+echo  Rexa build  -  folder: %CD%
+echo ==================================================
+echo.
+
+REM ---- 1. find Python (the "py" launcher first; "python" can be the Microsoft Store stub) ----
+set "PY="
+py -3 --version >nul 2>&1 && set "PY=py -3"
+if not defined PY (
+  python --version >nul 2>&1 && set "PY=python"
+)
+if not defined PY (
+  echo [X] Python was not found. Install it from python.org and tick "Add python.exe to PATH", then run this again.
+  goto :fail
+)
+echo Using: %PY%
+%PY% --version
+echo.
+
+REM ---- 2. make sure nothing is holding the old build open ----
+taskkill /f /im Rexa.exe >nul 2>&1
+
+REM ---- 3. packages ----
+echo Installing packages (first time takes a few minutes)...
+%PY% -m pip install -r requirements.txt pyinstaller
+if errorlevel 1 (
+  echo.
+  echo [X] pip could not install the packages. Read the error above.
+  goto :fail
+)
+echo.
+
+REM ---- 4. clean old output so nothing stale gets reused ----
+if exist build rmdir /s /q build
+if exist dist rmdir /s /q dist
+if exist Rexa.spec del /q Rexa.spec
+
+REM ---- 5. build ----
+echo Building (this takes a few minutes, wait for "Done")...
+%PY% -m PyInstaller --noconsole --noconfirm --clean --name Rexa --paths "%CD%" ^
+  --collect-all pywinauto --collect-all comtypes --collect-all _sounddevice_data ^
+  --hidden-import tools --hidden-import tools_plus --hidden-import tools_extra --hidden-import agent ^
+  --hidden-import avatar --hidden-import personalities --hidden-import settings --hidden-import settings_window ^
+  --hidden-import speech --hidden-import widgets --hidden-import chatter --hidden-import quickchat --hidden-import theme --hidden-import home ^
+  --hidden-import hotkeys --hidden-import mic --hidden-import sounddevice ^
+  --hidden-import win32timezone --hidden-import win32gui --hidden-import win32con ^
+  --hidden-import win32api --hidden-import win32clipboard --hidden-import win32process ^
+  --hidden-import win32com --hidden-import win32com.shell --hidden-import pythoncom ^
+  --hidden-import keyring.backends.Windows ^
+  --hidden-import edge_tts ^
+  rexa.pyw
+if errorlevel 1 (
+  echo.
+  echo [X] PyInstaller failed. Read the error above.
+  goto :fail
+)
+
+if not exist "dist\Rexa\Rexa.exe" (
+  echo.
+  echo [X] The build finished but dist\Rexa\Rexa.exe is not there. Read the messages above.
+  goto :fail
+)
+
+echo.
+echo ==================================================
+echo  Done.  Run:  %CD%\dist\Rexa\Rexa.exe
+echo ==================================================
+explorer "dist\Rexa"
+pause
+exit /b 0
+
+:fail
+echo.
+echo Build did not finish. Copy the red/error text above if you need help.
+pause
+exit /b 1
