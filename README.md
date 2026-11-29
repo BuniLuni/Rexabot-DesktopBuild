@@ -129,3 +129,10 @@ keeps the window open). Running the `.pyw` directly is the better-tested route.
 - She can't interact with windows of programs running as administrator unless Rexa is also run as admin.
 - Groq's model lineup changes. If a model stops working, `/models` lists what your key can use and
   `/model` / `/visionmodel` switch it.
+
+
+
+  ## Her Relationship interest
+
+  -its just a blade of grass
+  - 🦗
