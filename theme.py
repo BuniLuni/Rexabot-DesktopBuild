@@ -72,7 +72,7 @@ QMenu::item:selected {{ background: {ACCENT_LO}; }}
 QMenu::item:disabled {{ color: {MUTED}; }}
 QMenu::separator {{ height: 1px; background: {BORDER}; margin: 6px 10px; }}
 
-QLineEdit, QTextBrowser {{ background: {INPUT}; border: 1px solid {BORDER}; border-radius: 12px;
+QLineEdit, QTextBrowser, QPlainTextEdit {{ background: {INPUT}; border: 1px solid {BORDER}; border-radius: 12px;
     padding: 8px 12px; selection-background-color: {ACCENT}; }}
 QLineEdit:focus {{ border: 1px solid {ACCENT}; }}
 QLineEdit:disabled {{ color: {MUTED}; }}
@@ -131,6 +131,11 @@ QPushButton#nav {{ background: transparent; color: {MUTED}; border-radius: 17px;
 QPushButton#nav:hover {{ color: {TEXT}; background: rgba(255,255,255,0.06); }}
 QPushButton#nav:checked {{ background: rgba(255,255,255,0.13); color: white; }}
 QLabel#pill {{ background: rgba(255,255,255,0.08); color: {MUTED}; border-radius: 10px; padding: 3px 10px; font-size: 11px; }}
+QSpinBox, QDoubleSpinBox {{ background: {INPUT}; border: 1px solid {BORDER}; border-radius: 10px; padding: 5px 10px; min-height: 20px; }}
+QSpinBox:focus, QDoubleSpinBox:focus {{ border: 1px solid {ACCENT}; }}
+QListWidget {{ background: {INPUT}; border: 1px solid {BORDER}; border-radius: 12px; padding: 4px; outline: none; }}
+QListWidget::item {{ padding: 6px 10px; border-radius: 8px; }}
+QListWidget::item:selected {{ background: {ACCENT_LO}; }}
 """
 
 

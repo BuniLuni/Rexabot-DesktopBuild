@@ -17,13 +17,23 @@ ACTION_LOG = DATA_DIR / "actions.log"
 
 GROQ_URL = "https://api.groq.com/openai/v1"
 
+
+def resource_path(rel: str) -> Path:
+    """A file shipped with the app: next to the .pyw when running from source, inside the bundle when packaged."""
+    base = Path(getattr(sys, "_MEIPASS", "") or Path(__file__).resolve().parent)
+    return base / rel
+
+
+DEFAULT_AVATAR = resource_path("assets/default_avatar.png")   # her default picture (you drop the file in assets/)
+
 DEFAULTS = {
     "model": "openai/gpt-oss-120b",        # the agent brain (tool calling)
     "vision_model": "qwen/qwen3.8-27b",    # only used when she has to look at a screenshot
     "reasoning_effort": "low",             # low / medium / high (gpt-oss only). low = much faster tool loops
     "tts": False,                          # speak replies out loud
     "voice": "en-US-AriaNeural",           # same voice family rexabot uses
-    "personality": "sassy",
+    "personality": "sassy",                # a built-in name, or "custom:<name>" for one you wrote
+    "custom_personalities": {},            # {name: description}, edited in Settings > Personalities
     "extra_instructions": "",
     # Global hotkeys use RegisterHotKey, so a combo Windows already owns is refused instead of shared.
     # ctrl+alt+shift+<letter> is free in stock Windows. Leave one blank to switch just that hotkey off.
@@ -57,7 +67,7 @@ DEFAULTS = {
 
     # ---- random chatter ----
     "chatter": True,                       # say random stuff once in a while (speech bubble)
-    "chatter_minutes": 6,                  # average minutes between remarks (1-60)
+    "chatter_minutes": 6.0,                # average minutes between remarks (0.25 - 180)
     "screen_opinions": False,              # let her look at your screen and comment (sends screenshots to Groq)
 
     # ---- desktop widgets ----
@@ -65,7 +75,34 @@ DEFAULTS = {
     "widgets_on_top": True,
     "widgets_click_through_when_working": True,
 
-    "settings_version": 3,
+    # ---- window powers (each one is off until you switch it on) ----
+    "fx_follow_active": False,             # hop over to whichever window you're using
+    "fx_perch": False,                     # now and then sit on top of a window (and ride it when it moves)
+    "fx_drag": False,                      # now and then grab a window by its title bar and carry it somewhere
+    "fx_seconds": 60,                      # average seconds between perch / drag moves (10-900)
+
+    # ---- RexaBot network (one switch = send AND receive) ----
+    "net_enabled": False,
+    "net_username": "",                    # the name other people see: "<name>'s rexabot"
+    "net_auto_reply": True,                # answer direct messages from other rexabots on her own
+    "net_blocked": [],                     # usernames whose messages are ignored
+    "net_url": "",                         # Supabase project URL ("" = the one in config.py)
+    "net_key": "",                         # Supabase anon key   ("" = the one in config.py)
+    "net_random": False,                   # connect with a random rexabot now and then (and let them find me)
+    "net_random_minutes": 15.0,            # about how often she looks for a random match while she's alone
+    "net_requests": "ask",                 # when someone asks to connect: "ask" | "auto" | "off"
+    "net_share_avatar": True,              # let the bots she talks to see her picture (a small copy is uploaded)
+    "net_user_chat_auto": False,           # switch direct human chat on by myself as soon as we connect
+    "net_chat_turns": 6,                   # how many replies in a row the two bots swap on their own
+    "net_session_minutes": 10,             # random connections end after this long (0 = never)
+
+    # ---- updates (from her GitHub releases) ----
+    "auto_update": True,                   # look for a new version now and then
+    "auto_update_install": True,           # install it by itself (off = just tell you)
+    "update_check_hours": 6,
+    "update_repo": "",                     # "owner/repo" ("" = the one in config.py)
+
+    "settings_version": 4,
 }
 
 
@@ -91,8 +128,8 @@ class Settings:
                     self._data["hotkey"] = DEFAULTS["hotkey"]
                 if self._data["kill_hotkey"] == "ctrl+alt+esc":
                     self._data["kill_hotkey"] = DEFAULTS["kill_hotkey"]
-            if version < 3:
-                self._data["settings_version"] = 3
+            if version < 4:
+                self._data["settings_version"] = 4
                 self.save()
         except FileNotFoundError:
             pass

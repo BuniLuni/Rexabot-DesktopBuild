@@ -41,6 +41,10 @@ if exist dist rmdir /s /q dist
 if exist Rexa.spec del /q Rexa.spec
 
 REM ---- 5. build ----
+if not exist assets mkdir assets
+set "ICON="
+if exist "assets\rexa.ico" set "ICON=--icon assets\rexa.ico"
+if not exist "assets\default_avatar.png" echo [!] assets\default_avatar.png is missing: she will use the purple R until you add it.
 echo Building (this takes a few minutes, wait for "Done")...
 %PY% -m PyInstaller --noconsole --noconfirm --clean --name Rexa --paths "%CD%" ^
   --collect-all pywinauto --collect-all comtypes --collect-all _sounddevice_data ^
@@ -53,6 +57,9 @@ echo Building (this takes a few minutes, wait for "Done")...
   --hidden-import win32com --hidden-import win32com.shell --hidden-import pythoncom ^
   --hidden-import keyring.backends.Windows ^
   --hidden-import edge_tts ^
+  --hidden-import config --hidden-import updater --hidden-import rexanet --hidden-import desktopfx ^
+  --hidden-import personality_editor --hidden-import httpx --hidden-import peeravatar --hidden-import netcenter ^
+  --add-data "assets;assets" %ICON% ^
   rexa.pyw
 if errorlevel 1 (
   echo.
@@ -66,11 +73,16 @@ if not exist "dist\Rexa\Rexa.exe" (
   goto :fail
 )
 
+REM ---- 6. zip for GitHub releases (this is what her auto-updater downloads) ----
+powershell -NoProfile -Command "Compress-Archive -Path 'dist\Rexa' -DestinationPath 'dist\Rexa-windows.zip' -Force"
+
 echo.
 echo ==================================================
 echo  Done.  Run:  %CD%\dist\Rexa\Rexa.exe
+echo  To ship an update: attach  %CD%\dist\Rexa-windows.zip  to a new GitHub release
+echo  whose tag is higher than the version in config.py (e.g. v1.1.1).
 echo ==================================================
-explorer "dist\Rexa"
+explorer "dist"
 pause
 exit /b 0
 

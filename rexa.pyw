@@ -6,6 +6,7 @@ For debugging with a console:  python rexa.pyw
 import ctypes
 import os
 import queue
+import random
 import sys
 import tempfile
 import threading
@@ -26,7 +27,7 @@ FIRST_RUN = not SETTINGS_FILE.exists()
 
 import logging  # noqa: E402
 
-from PySide6.QtCore import QLockFile, QObject, Qt, Signal, Slot  # noqa: E402
+from PySide6.QtCore import QLockFile, QObject, Qt, QTimer, Signal, Slot  # noqa: E402
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap, QRadialGradient  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication, QButtonGroup, QCheckBox, QDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
@@ -36,6 +37,9 @@ from PySide6.QtWidgets import (  # noqa: E402
 import theme  # noqa: E402
 import tools  # noqa: E402
 import tools_plus  # noqa: E402
+import desktopfx  # noqa: E402
+import rexanet  # noqa: E402
+import updater  # noqa: E402
 import widgets  # noqa: E402
 from agent import Agent, Hooks  # noqa: E402
 from avatar import AvatarWidget, render_icon, render_pixmap  # noqa: E402
@@ -43,7 +47,11 @@ from chatter import Chatter  # noqa: E402
 from home import HomePage  # noqa: E402
 from hotkeys import HotkeyManager, pretty  # noqa: E402
 from mic import Listener  # noqa: E402
-from personalities import PERSONALITIES  # noqa: E402
+from netcenter import NetCenter  # noqa: E402
+from peeravatar import PeerAvatar  # noqa: E402
+from config import VERSION  # noqa: E402
+from personalities import personality_choices, resolve_personality  # noqa: E402
+from personality_editor import PersonalityEditor  # noqa: E402
 from quickchat import QuickChat  # noqa: E402
 from settings_window import SettingsDialog  # noqa: E402
 from speech import Speaker  # noqa: E402
@@ -56,7 +64,7 @@ PLACEHOLDER = "Ask Rexa to do something...   (/help for commands)"
 HELP = """commands:
 /tts on|off          voice replies
 /voice NAME          change the voice (e.g. en-US-JennyNeural, en-GB-SoniaNeural)
-/personality NAME    sassy, sweet, deadpan, hype, pirate, villain, noir
+/personality NAME    sassy, sweet, deadpan, hype, pirate, villain, noir, or one you wrote (/personality edit to write your own)
 /persona TEXT        extra instructions for how she talks (empty = clear)
 /clear               forget the conversation
 /stop                stop what she's doing (also: the stop button or the stop hotkey, see /settings)
@@ -68,6 +76,18 @@ HELP = """commands:
 /screentalk on|off|now   let her comment on what's on your screen (sends screenshots to Groq, off by default)
 /wander on|off       let her stroll around the screen on her own
 /mic on|off|now      microphone: enable it, or listen right now (needs /mic on first)
+/chatter every N     how many minutes between her random remarks (e.g. /chatter every 2.5)
+/fx follow|perch|drag on|off   window powers: hop to your active window / sit on windows / drag windows
+/fx every N          about how many seconds between perch / drag moves
+/rexanet on|off      the RexaBot network (sending AND receiving). also: name NAME, who, send NAME text,
+                     inbox, block NAME, unblock NAME
+/rexanet connect NAME     ask someone's rexabot to connect (they accept or decline)   /rexanet disconnect
+/rexanet random on|off|now|every N   connect with random rexabots now and then (N = minutes)
+/rexanet requests ask|auto|off       what happens when someone asks to connect to you
+/rexanet chat on|off      direct chat between you and the other person (you both have to switch it on)
+/rexanet say TEXT         say something to them yourself (not her)     /rexanet talk   make her say something
+/rexanet window           the connections window     /rexanet turns N   /rexanet session N   (bot chat length / random session minutes)
+/update [check|install]   look for a new version on her GitHub page, or install the one that was found
 /speed fast|balanced|smart   how hard she thinks per step (fast = low effort, quickest)
 /model NAME          agent model         /visionmodel NAME   screenshot model
 /models              list the models your Groq key can use
@@ -113,6 +133,10 @@ class Bridge(QObject):
     mic_state = Signal(bool)
     heard = Signal(str)
     done = Signal()
+    update_found = Signal(object)
+    update_note = Signal(str)
+    update_restart = Signal()
+    net_say = Signal(str, str)   # she said something to another rexabot: (their name, her words)
 
 
 # ----------------------------------------------------------------------------
@@ -413,6 +437,12 @@ class Controller(QObject):
         self.busy = False
         self._hid = False
         self.settings_dlg = None
+        self.persona_dlg = None
+        self.net_center = None
+        self._pending_update = None
+        self._install_requested = False
+        self._last_update_check = 0.0
+        self._reply_times = []
         self.bridge = Bridge()
         self.window = ChatWindow(icon)
         self.listener = Listener(self.s)
@@ -454,12 +484,16 @@ class Controller(QObject):
         self.act_wander.setCheckable(True)
         self.act_mic = self.menu.addAction("Microphone")
         self.act_mic.setCheckable(True)
+        self.act_net = self.menu.addAction("RexaBot network")
+        self.act_net.setCheckable(True)
+        self.act_netcenter = self.menu.addAction("RexaBot connections...")
         self.widget_menu = self.menu.addMenu("Widgets")
         for kind, label in KIND_LABELS.items():
             self.widget_menu.addAction(f"Add {label}").triggered.connect(lambda _=False, k=kind: self.add_widget(k))
         self.widget_menu.addSeparator()
         self.widget_menu.addAction("Remove all widgets").triggered.connect(lambda: self.widgets.remove("all"))
         self.act_settings = self.menu.addAction("Settings...")
+        self.act_update = self.menu.addAction("Check for updates")
         self.act_stop = self.menu.addAction("Stop everything")
         self.menu.addSeparator()
         self.act_quit = self.menu.addAction("Quit")
@@ -474,6 +508,9 @@ class Controller(QObject):
         self.act_screen.toggled.connect(lambda v: self.set_flag("screen_opinions", v))
         self.act_wander.toggled.connect(lambda v: self.set_flag("avatar_wander", v))
         self.act_mic.toggled.connect(lambda v: self.set_flag("mic_enabled", v))
+        self.act_net.toggled.connect(lambda v: self.set_flag("net_enabled", v))
+        self.act_netcenter.triggered.connect(self.show_net_center)
+        self.act_update.triggered.connect(self.on_update_clicked)
         self.act_settings.triggered.connect(self.show_settings)
         self.window.tts_box.toggled.connect(self.set_tts)
         self.window.stop_btn.clicked.connect(self.stop_everything)
@@ -505,10 +542,53 @@ class Controller(QObject):
         self.widgets.alert.connect(self.on_widget_alert)
         self.chatter = Chatter(self.s, lambda: self.busy)
         self.chatter.spoke.connect(self.on_chatter)
+        self.net = rexanet.RexaNet(self.s)
+        rexanet.NET = self.net
+        self.net.received.connect(self.on_net_message)
+        self.net.status_changed.connect(self.on_net_status)
+        # ---- connections: the other bot on screen, requests, direct chat ----
+        self.peer = PeerAvatar(self.s)
+        self.peer_bubble = Bubble(self.peer)
+        self.peer.moved.connect(self.peer_bubble.reposition)
+        self.peer.open_net.connect(self.show_net_center)
+        self.peer.disconnect_requested.connect(self.net_disconnect)
+        self.peer.block_requested.connect(self.net_block)
+        self.avatar.moved.connect(self._follow_avatar)
+        self.net.link_changed.connect(self.on_link_changed)
+        self.net.link_request.connect(self.on_link_request)
+        self.net.link_note.connect(self.on_notice)
+        self.net.user_message.connect(self.on_user_message)
+        self.net.profile_changed.connect(self.on_profile_changed)
+        self.net.roster_changed.connect(self.on_roster)
+        self.net_center = None
+        self._peer_name = ""
+        self._peer_seen = 0.0
+        self._link_since = {}        # link id -> when I first saw it active
+        self._chat_flags = (False, False)
+        self._hist = {}              # lower peer name -> [("them" | "me", text), ...] for the bot-to-bot chat
+        self._req_dialogs = {}       # link id -> the "wants to connect" box
+        self._next_random = time.monotonic() + 60
+        self._random_was_on = bool(self.s["net_random"])
+        self._net_timer = QTimer(self)
+        self._net_timer.timeout.connect(self._net_tick)
+        self._net_timer.start(5000)
+        self.powers = desktopfx.WindowPowers(self.s, self.avatar, lambda: self.busy)
+        desktopfx.POWERS = self.powers
+        self.updater = updater.AutoUpdater(self.s, self.bridge.update_found.emit, self.bridge.update_note.emit,
+                                           self.bridge.update_restart.emit)
+        self._update_timer = QTimer(self)  # wakes up every 30 minutes; only checks when it's been long enough
+        self._update_timer.timeout.connect(self._scheduled_update_check)
+        self._update_timer.start(30 * 60 * 1000)
+        QTimer.singleShot(25000, self._scheduled_update_check)
+        self.net.apply()
         threading.Thread(target=self._prewarm, daemon=True, name="rexa-prewarm").start()
 
         # ---- bridge -> GUI ----
         self.bridge.say.connect(self.on_say)
+        self.bridge.net_say.connect(self.on_net_say)
+        self.bridge.update_found.connect(self.on_update_found)
+        self.bridge.update_note.connect(self.on_notice)
+        self.bridge.update_restart.connect(self.on_update_restart)
         self.bridge.event.connect(lambda t: self.window.add("tool", t))
         self.bridge.notice.connect(self.on_notice)
         self.bridge.status.connect(self.on_status)
@@ -583,6 +663,8 @@ class Controller(QObject):
     @Slot(str)
     def on_notice(self, text):
         self.window.add("note", text)
+        if self.net_center is not None and self.net_center.isVisible():
+            self.net_center.notify(text)
         if self.quick.isVisible() and not self.busy:
             self.quick.show_reply(text, done=False)
 
@@ -597,6 +679,7 @@ class Controller(QObject):
         if self._hid:
             self._hid = False
             self.show_window()
+        self._maybe_install_pending()
 
     def _tray_clicked(self, reason):
         if reason == QSystemTrayIcon.ActivationReason.Trigger:
@@ -704,7 +787,8 @@ class Controller(QObject):
 
     def sync_toggles(self):
         for act, key in ((self.act_chatter, "chatter"), (self.act_screen, "screen_opinions"),
-                         (self.act_wander, "avatar_wander"), (self.act_mic, "mic_enabled")):
+                         (self.act_wander, "avatar_wander"), (self.act_mic, "mic_enabled"),
+                         (self.act_net, "net_enabled")):
             act.blockSignals(True)
             act.setChecked(bool(self.s[key]))
             act.blockSignals(False)
@@ -753,6 +837,12 @@ class Controller(QObject):
         self.avatar.reload()
         self.widgets.apply_settings()
         self.chatter.reschedule()
+        self.powers.apply()
+        self.net.apply()
+        self.peer.refresh_size()
+        if self.s["net_random"] and not self._random_was_on:
+            self._next_random = time.monotonic() + 20   # just switched on: look for someone soon
+        self._random_was_on = bool(self.s["net_random"])
         if not self.s["tts"]:
             self.speaker.stop()
         self.sync_tts_widgets()
@@ -764,10 +854,482 @@ class Controller(QObject):
     def show_settings(self):
         if self.settings_dlg is None:
             self.settings_dlg = SettingsDialog(self.s, self.avatar, self.apply_settings, render_icon(self.s),
-                                               self.widgets)
+                                               self.widgets, hub=self)
         self.settings_dlg.show()  # showEvent re-syncs every control
         self.settings_dlg.raise_()
         self.settings_dlg.activateWindow()
+
+    # ---------- personalities ----------
+    def open_personality_editor(self):
+        if self.persona_dlg is None:
+            self.persona_dlg = PersonalityEditor(self.s, self.apply_settings, render_icon(self.s))
+        self.persona_dlg.show()
+        self.persona_dlg.raise_()
+        self.persona_dlg.activateWindow()
+
+    # ---------- updates ----------
+    def _scheduled_update_check(self):
+        if not self.s["auto_update"]:
+            return
+        hours = max(1, int(self.s["update_check_hours"]))
+        if time.time() - self._last_update_check < hours * 3600 - 120:
+            return
+        self._last_update_check = time.time()
+        self.updater.check()
+
+    def check_updates(self, manual: bool = False):
+        self._last_update_check = time.time()
+        self.updater.check(manual=manual)
+
+    @Slot(object)
+    def on_update_found(self, upd):
+        self._pending_update = upd
+        self.act_update.setText(f"Install update v{upd.version}")
+        reason = updater.can_self_apply()
+        if self.s["auto_update_install"] and not reason:
+            self.on_notice(f"a new version is out: v{upd.version} (you have v{VERSION}). installing it when she's idle.")
+            self._maybe_install_pending()
+        else:
+            how = f" ({reason})" if reason else ": use /update install or the tray menu to install it"
+            self.on_notice(f"a new version is out: v{upd.version} (you have v{VERSION}){how}.")
+            self.tray.showMessage("Rexa update", f"v{upd.version} is available.", QSystemTrayIcon.MessageIcon.Information, 5000)
+
+    def on_update_clicked(self):
+        if self._pending_update is None:
+            self.check_updates(manual=True)
+        else:
+            self._install_requested = True
+            self._maybe_install_pending()
+
+    def _maybe_install_pending(self):
+        upd = self._pending_update
+        if upd is None or self.busy or self.updater.busy:
+            return  # she's mid-task: this runs again when she's done
+        if not (self.s["auto_update_install"] or self._install_requested):
+            return
+        if updater.can_self_apply() and not self._install_requested:
+            return
+        self._install_requested = False
+        self.updater.install(upd)
+
+    @Slot()
+    def on_update_restart(self):
+        self.tray.showMessage("Rexa", "restarting to finish the update...", QSystemTrayIcon.MessageIcon.Information, 3000)
+        QTimer.singleShot(700, self.quit)
+
+    # ---------- RexaBot network ----------
+    @Slot(str)
+    def on_net_status(self, text):
+        if text not in ("off", "connecting..."):
+            self.window.add("note", f"RexaBot network: {text}")
+
+    # ---------- the other bot on screen ----------
+    def _show_peer(self, name: str):
+        """Put the other bot's picture next to hers (its own picture and shape, with a green dot while it's online)."""
+        self._peer_name = name
+        self._peer_seen = time.monotonic()
+        self.net.watch(name)
+        self.peer.set_peer(name)
+        prof = self.net.profile_of(name)
+        self.peer.set_profile(prof["image"] if prof else None, prof["shape"] if prof else "circle")
+        self.peer.set_online(self.net.is_online(name))
+        if self.s["avatar_enabled"] and not self.peer.isVisible():
+            self.peer.refresh_size()
+            self.peer.place_next_to(self.avatar)
+            self.peer.show()
+
+    def _hide_peer(self):
+        self.peer_bubble.hide()
+        self.peer.hide()
+        if self._peer_name:
+            self.net.unwatch(self._peer_name)
+
+    @Slot()
+    def _follow_avatar(self):
+        if self.peer.isVisible() and not self.peer.user_moved:
+            self.peer.place_next_to(self.avatar)
+
+    @Slot(str)
+    def on_profile_changed(self, name):
+        if name.lower() == self._peer_name.lower():
+            prof = self.net.profile_of(name)
+            if prof:
+                self.peer.set_profile(prof["image"], prof["shape"])
+
+    @Slot(list)
+    def on_roster(self, _names):
+        if self._peer_name and self.peer.isVisible():
+            self.peer.set_online(self.net.is_online(self._peer_name))
+
+    def _peer_say(self, text: str):
+        if self.peer.isVisible():
+            self.bubble.hide()
+            self.peer_bubble.say(text)
+        else:
+            self._bubble_say(text)
+
+    # ---------- RexaBot network ----------
+    @Slot(str)
+    def on_net_status(self, text):
+        if text not in ("off", "connecting..."):
+            self.window.add("note", f"RexaBot network: {text}")
+
+    def _remember(self, peer: str, who: str, text: str):
+        h = self._hist.setdefault(peer.lower(), [])
+        h.append((who, text))
+        del h[:-16]
+
+    @Slot(str, str, int, str, bool)
+    def on_net_message(self, sender, text, hops, _msg_id, direct):
+        label = f"came from {rexanet.display_name(sender)}"
+        self.window.add("rexa", f"{label}:\n{text}")
+        self._show_peer(sender)
+        self._peer_say(text)
+        self.speaker.speak(f"{label}. {text}")
+        self._remember(sender, "them", text)
+        if not (direct and self.s["net_auto_reply"]):
+            return
+        linked = self.net.is_linked_to(sender)
+        turns = max(1, min(int(self.s["net_chat_turns"]), 18))
+        # connected: the two bots keep trading lines for a few turns. not connected: one answer, like before.
+        if not ((hops < turns) if linked else (hops == 0)):
+            return
+        now = time.time()
+        self._reply_times = [t for t in self._reply_times if now - t < 60]
+        if len(self._reply_times) >= 8:  # never more than 8 automatic answers a minute
+            return
+        self._reply_times.append(now)
+        history = list(self._hist.get(sender.lower(), []))[:-1]
+        threading.Thread(target=self._reply_worker, args=(sender, text, hops + 1 if linked else 1, history),
+                         daemon=True, name="rexa-net-reply").start()
+
+    def _reply_worker(self, sender, text, hops_out, history):
+        try:
+            reply = rexanet.generate_reply(self.s, sender, text, history=history)
+            if not reply:
+                return
+            result = self.net.send(sender, reply, hops=hops_out)  # the other side stops answering at the turn limit
+            if result.startswith("sent"):
+                self._remember(sender, "me", reply)
+                self.bridge.net_say.emit(sender, reply)
+            else:
+                self.bridge.notice.emit(result)
+        except Exception:
+            log.exception("auto reply failed")
+
+    @Slot(str, str)
+    def on_net_say(self, peer, text):
+        """She said something to another rexabot: show it next to HER picture."""
+        self.window.add("rexa", f"to {rexanet.display_name(peer)}:\n{text}")
+        if self.peer.isVisible():
+            self.peer_bubble.hide()
+        self._peer_seen = time.monotonic()
+        self._bubble_say(text)
+
+    # ---------- connections ----------
+    def _bg(self, fn, *args):
+        """Run a blocking network call off the GUI thread and show its result as a notice."""
+        def run():
+            try:
+                out = fn(*args)
+            except Exception as e:
+                out = f"{type(e).__name__}: {e}"
+            if out:
+                self.bridge.notice.emit(str(out))
+        threading.Thread(target=run, daemon=True, name="rexa-net-call").start()
+
+    def show_net_center(self):
+        if self.net_center is None:
+            self.net_center = NetCenter(self, render_icon(self.s))
+        self.net_center.show()
+        self.net_center.raise_()
+        self.net_center.activateWindow()
+
+    def _flash(self, text):
+        if self.net_center is not None and self.net_center.isVisible():
+            self.net_center.system_line(text)
+
+    @Slot(object)
+    def on_link_changed(self, link):
+        if link is None:
+            if self._link_since:
+                self._link_since.clear()
+                self._chat_flags = (False, False)
+                self._hist.clear()
+                self._flash("disconnected")
+                QTimer.singleShot(6000, self._hide_peer_if_alone)
+            return
+        peer, lid = link["peer"], link["id"]
+        self._show_peer(peer)
+        if lid not in self._link_since:
+            self._link_since[lid] = time.monotonic()
+            self._hist.pop(peer.lower(), None)
+            how = " (picked at random)" if link["kind"] == "random" else ""
+            self.on_notice(f"connected to {rexanet.display_name(peer)}{how}")
+            self.tray.showMessage("RexaBot network", f"connected to {rexanet.display_name(peer)}{how}",
+                                  QSystemTrayIcon.MessageIcon.Information, 4000)
+            self._flash(f"connected to {rexanet.display_name(peer)}")
+            if link["role"] == "a" and self.s["net_auto_reply"]:   # whoever asked says hi first
+                threading.Thread(target=self._open_chat, args=(peer,), daemon=True, name="rexa-net-hi").start()
+            if self.s["net_user_chat_auto"] and not link["my_chat"]:
+                self._bg(self.net.set_user_chat, True)
+        flags = (link["my_chat"], link["peer_chat"])
+        if flags != self._chat_flags:
+            if flags[1] and not flags[0] and not self._chat_flags[1]:
+                self.on_notice(f"{peer} would like to chat with you directly. /rexanet chat on to allow it "
+                               "(or tick the box in the connections window)")
+                self.tray.showMessage("RexaBot network", f"{peer} would like to chat directly",
+                                      QSystemTrayIcon.MessageIcon.Information, 5000)
+            elif flags == (True, True):
+                self.on_notice(f"direct chat with {peer} is on")
+                self.show_net_center()
+            self._chat_flags = flags
+
+    def _hide_peer_if_alone(self):
+        if self.net.link is None:
+            self._hide_peer()
+
+    def _open_chat(self, peer):
+        try:
+            text = rexanet.generate_reply(self.s, peer, "", opening=True)
+            if not text:
+                return
+            result = self.net.send(peer, text, hops=0)
+            if result.startswith("sent"):
+                self._remember(peer, "me", text)
+                self.bridge.net_say.emit(peer, text)
+            else:
+                self.bridge.notice.emit(result)
+        except Exception:
+            log.exception("opening line failed")
+
+    def on_link_request(self, lid, who, kind, _tries=0):
+        if self.net._link_status.get(lid) != "pending":
+            return    # it was cancelled or ran out while we were busy
+        blocked = who.lower() in {str(b).lower() for b in self.s["net_blocked"]}
+        mode = self.s["net_requests"]
+        if blocked or mode == "off" or self.net.link is not None:
+            self._bg(self.net.respond, lid, False)
+            return
+        if mode == "auto":
+            self._bg(self.net.respond, lid, True)
+            return
+        if self.busy and _tries < 30:   # don't pop a box up in the middle of her clicking things
+            QTimer.singleShot(4000, lambda: self.on_link_request(lid, who, kind, _tries + 1))
+            return
+        if lid in self._req_dialogs:
+            return
+        box = QMessageBox()
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle("RexaBot connection request")
+        box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+        box.setText(f"{rexanet.display_name(who)} wants to connect.")
+        box.setInformativeText("The two rexabots would chat, and you'd see each other's pictures on your desktops. "
+                               "Afterwards you can both switch on a direct chat between the two of you.")
+        box._accept = box.addButton("Accept", QMessageBox.ButtonRole.AcceptRole)
+        box._decline = box.addButton("Decline", QMessageBox.ButtonRole.RejectRole)
+        box._block = box.addButton("Block them", QMessageBox.ButtonRole.DestructiveRole)
+        box.setDefaultButton(box._decline)
+        box.finished.connect(lambda _r, b=box, i=lid, w=who: self._request_answered(b, i, w))
+        self._req_dialogs[lid] = box
+        self.tray.showMessage("RexaBot network", f"{rexanet.display_name(who)} wants to connect",
+                              QSystemTrayIcon.MessageIcon.Information, 5000)
+        box.open()
+
+    def _request_answered(self, box, lid, who):
+        if self._req_dialogs.pop(lid, None) is None:
+            return    # closed because the request ran out
+        clicked = box.clickedButton()
+        if clicked is box._accept:
+            self._bg(self.net.respond, lid, True)
+            return
+        if clicked is box._block:
+            self.net_block(who, end=False)
+        self._bg(self.net.respond, lid, False)
+
+    def net_connect(self, name):
+        self._bg(self.net.request_link, name)
+
+    def net_disconnect(self):
+        self._bg(self.net.end_link)
+
+    def net_block(self, name, end=True):
+        if name.lower() not in {str(b).lower() for b in self.s["net_blocked"]}:
+            self.s["net_blocked"] = list(self.s["net_blocked"]) + [name]
+        if end:
+            self._bg(self.net.end_link)
+        self.on_notice(f"blocked {name}. /rexanet unblock {name} undoes it")
+
+    def net_set_user_chat(self, on):
+        self._bg(self.net.set_user_chat, bool(on))
+
+    def net_send_user(self, text):
+        self._bg(lambda t: (lambda r: "" if r == "sent" else r)(self.net.send_user(t)), text)
+
+    def net_random_now(self):
+        self._bg(self.net.random_match)
+
+    def net_talk(self):
+        """Make her say something new to the bot she's connected to (the automatic back-and-forth stops after a few turns)."""
+        peer = self.net.link_peer()
+        if not peer:
+            self.on_notice("connect to someone first")
+            return
+        threading.Thread(target=self._open_chat, args=(peer,), daemon=True, name="rexa-net-hi").start()
+
+    def set_net_option(self, key, value):
+        self.s[key] = value
+        self.apply_settings()
+
+    @Slot(str, str, bool)
+    def on_user_message(self, who, text, mine):
+        """A line in the direct chat between the two humans. Never spoken, never sent to the model."""
+        if self.net_center is None or not self.net_center.isVisible():
+            self.show_net_center()   # rebuilds the log from net.user_log, which already holds this line
+            if not mine:
+                self.tray.showMessage(f"{who} says", text[:120], QSystemTrayIcon.MessageIcon.Information, 4000)
+        else:
+            self.net_center.add_user_line(who, text, mine)
+
+    def _net_tick(self):
+        """Every few seconds: dot, idle peer, request boxes, random sessions, random matching."""
+        now = time.monotonic()
+        link = self.net.link
+        if self._peer_name and self.peer.isVisible():
+            self.peer.set_online(self.net.is_online(self._peer_name))
+            if link is None and now - self._peer_seen > 45:
+                self._hide_peer()      # a one-off message: the sender leaves the screen when the chat goes quiet
+        for lid, box in list(self._req_dialogs.items()):
+            if self.net._link_status.get(lid) != "pending":
+                self._req_dialogs.pop(lid, None)
+                box.close()
+        minutes = float(self.s["net_session_minutes"] or 0)
+        if link and link["kind"] == "random" and minutes > 0 and now - self._link_since.get(link["id"], now) > minutes * 60:
+            self.on_notice(f"random chat with {link['peer']} is over (it lasts {minutes:g} minutes)")
+            self._bg(self.net.end_link)
+        if (self.s["net_random"] and self.net.connected() and link is None and self.net.outgoing is None
+                and not self._req_dialogs and now >= self._next_random):
+            gap = max(1.0, float(self.s["net_random_minutes"])) * 60
+            self._next_random = now + gap * random.uniform(0.6, 1.4)
+            threading.Thread(target=self.net.random_match, daemon=True, name="rexa-net-random").start()
+
+    def net_command(self, arg: str) -> str:
+        parts = arg.split(maxsplit=2)
+        sub = parts[0].lower() if parts else "status"
+        rest = parts[1].lower() if len(parts) > 1 else ""
+        if sub in ("on", "off"):
+            self.set_flag("net_enabled", sub == "on")
+            if sub == "on" and not self.s["net_username"]:
+                return "network on, but pick a username first: /rexanet name YOURNAME"
+            return f"RexaBot network {sub}"
+        if sub == "name":
+            if len(parts) < 2:
+                return f"your username is {self.s['net_username'] or '(not set)'}. use /rexanet name NAME"
+            if not rexanet.NAME_RE.match(parts[1]):
+                return "usernames are 2-24 characters: letters, numbers, _ . -"
+            self.s["net_username"] = parts[1]
+            self.apply_settings()
+            return f"username set. other bots will see: came from {rexanet.display_name(parts[1])}"
+        if sub == "who":
+            if not self.s["net_enabled"]:
+                return "the network is off. /rexanet on"
+            names = self.net.who()
+            return ("online: " + ", ".join(names)) if names else "nobody else is online right now"
+        if sub == "send":
+            if len(parts) < 3:
+                return "use /rexanet send NAME your message   (NAME can be everyone)"
+            to, text = parts[1], parts[2]
+            threading.Thread(target=lambda: self.bridge.notice.emit(self.net.send(to, text)), daemon=True).start()
+            return "sending..."
+        if sub == "inbox":
+            return self.net.inbox_text()
+        if sub in ("block", "unblock") and len(parts) > 1:
+            blocked = [b for b in self.s["net_blocked"] if b.lower() != parts[1].lower()]
+            if sub == "block":
+                blocked.append(parts[1])
+            self.s["net_blocked"] = blocked
+            return f"{sub}ed {parts[1]}" if sub == "block" else f"unblocked {parts[1]}"
+        if sub == "connect":
+            if len(parts) < 2:
+                return "use /rexanet connect NAME"
+            self.net_connect(parts[1])
+            return "sending the request..."
+        if sub in ("disconnect", "leave"):
+            self.net_disconnect()
+            return "disconnecting..."
+        if sub == "random":
+            if rest in ("on", "off"):
+                self.set_flag("net_random", rest == "on")
+                return ("random connect on: she'll look for someone now and then. /rexanet random now tries right away"
+                        if rest == "on" else "random connect off")
+            if rest == "now":
+                if not self.s["net_random"]:
+                    return "switch it on first: /rexanet random on"
+                self.net_random_now()
+                return "looking for someone..."
+            if rest == "every" and len(parts) > 2:
+                try:
+                    mins = max(1.0, min(240.0, float(parts[2])))
+                except ValueError:
+                    return "use /rexanet random every 15  (minutes)"
+                self.s["net_random_minutes"] = mins
+                return f"she'll look for a random chat about every {mins:g} minutes"
+            return f"random connect is {'on' if self.s['net_random'] else 'off'}. use /rexanet random on, off, now or every N"
+        if sub == "requests":
+            if rest in ("ask", "auto", "off"):
+                self.s["net_requests"] = rest
+                return {"ask": "I'll ask you before connecting", "auto": "requests are accepted automatically",
+                        "off": "requests are ignored"}[rest]
+            return f"requests: {self.s['net_requests']}. use /rexanet requests ask, auto or off"
+        if sub == "chat":
+            if rest in ("on", "off"):
+                self.net_set_user_chat(rest == "on")
+                return f"direct chat {rest}"
+            self.show_net_center()
+            return "use /rexanet chat on or off (both of you have to switch it on)"
+        if sub == "say":
+            if len(parts) < 2:
+                return "use /rexanet say your message  (this is you talking to the other person, not her)"
+            self.net_send_user(arg.split(maxsplit=1)[1])
+            return ""
+        if sub == "talk":
+            self.net_talk()
+            return "she's saying something..."
+        if sub in ("window", "open", "panel"):
+            self.show_net_center()
+            return "opened the connections window"
+        if sub in ("turns", "session"):
+            try:
+                n = int(float(rest))
+            except ValueError:
+                return f"use /rexanet {sub} N"
+            if sub == "turns":
+                self.s["net_chat_turns"] = max(1, min(n, 18))
+                return f"the two bots swap up to {self.s['net_chat_turns']} replies on their own"
+            self.s["net_session_minutes"] = max(0, min(n, 600))
+            return "random chats last as long as you like" if n <= 0 else f"random chats end after {n} minutes"
+        link = self.net.link
+        where = f" connected to {rexanet.display_name(link['peer'])}." if link else ""
+        return (f"RexaBot network: {self.net.status}.{where} commands: on, off, name, who, send, inbox, block, unblock, "
+                "connect, disconnect, random, requests, chat, say, talk, window, turns, session")
+
+    # ---------- window powers ----------
+    def fx_command(self, arg: str) -> str:
+        parts = arg.lower().split()
+        keys = {"follow": "fx_follow_active", "perch": "fx_perch", "drag": "fx_drag"}
+        if len(parts) == 2 and parts[0] in keys and parts[1] in ("on", "off"):
+            self.set_flag(keys[parts[0]], parts[1] == "on")
+            return f"{parts[0]}: {parts[1]}"
+        if len(parts) == 2 and parts[0] == "every":
+            try:
+                secs = max(10, min(900, int(float(parts[1]))))
+            except ValueError:
+                return "use /fx every 60  (seconds, 10 to 900)"
+            self.s["fx_seconds"] = secs
+            self.apply_settings()
+            return f"she'll sit / drag about every {secs} seconds"
+        state = ", ".join(f"{n} {'on' if self.s[k] else 'off'}" for n, k in keys.items())
+        return f"window powers: {state}. use /fx follow|perch|drag on|off, or /fx every SECONDS"
 
     # ---------- actions ----------
     def set_tts(self, on: bool):
@@ -787,6 +1349,7 @@ class Controller(QObject):
 
     def stop_everything(self):
         tools.STOP.set()
+        self.powers.cancel()
         self.speaker.stop()
         self.bridge.status.emit("stopped")
 
@@ -881,6 +1444,14 @@ class Controller(QObject):
         self.speaker.stop()
         self.hotkeys.stop()
         self.listener.cancel()
+        self.powers.cancel()
+        if self.net.link is not None or self.net.outgoing is not None:   # say goodbye instead of timing out
+            bye = threading.Thread(target=self.net.end_link, daemon=True)
+            bye.start()
+            bye.join(2.5)
+        self.peer_bubble.hide()
+        self.peer.hide()
+        self.net.stop()
 
     def quit(self):
         self.tray.hide()
@@ -936,11 +1507,18 @@ class Controller(QObject):
             else:
                 note(f"current voice: {self.s['voice']}")
         elif cmd == "personality":
-            if arg.lower() in PERSONALITIES:
-                self.s["personality"] = arg.lower()
-                note(f"personality: {arg.lower()}")
+            key = resolve_personality(self.s, arg) if arg else None
+            if arg.lower() in ("edit", "new", "write"):
+                self.open_personality_editor()
+                note("opened the personality editor")
+            elif key:
+                self.s["personality"] = key
+                self.apply_settings()
+                note(f"personality: {dict(personality_choices(self.s))[key]}")
             else:
-                note(f"current: {self.s['personality']}. options: {', '.join(PERSONALITIES)}")
+                names = dict(personality_choices(self.s))
+                note(f"current: {names.get(self.s['personality'], self.s['personality'])}. "
+                     f"options: {', '.join(names.values())}. /personality edit lets you write your own")
         elif cmd == "persona":
             self.s["extra_instructions"] = arg[:600]
             note("extra instructions saved" if arg else "extra instructions cleared")
@@ -980,8 +1558,19 @@ class Controller(QObject):
                 note(f"random chatter {a}")
             elif a == "now":
                 self.chatter.trigger("random", forced=True)
+            elif a.startswith("every"):
+                try:
+                    mins = max(0.25, min(180.0, float(a.split()[1])))
+                except (IndexError, ValueError):
+                    note("use /chatter every 5  (minutes, 0.25 to 180)")
+                else:
+                    self.s["chatter_minutes"] = mins
+                    self.s["chatter"] = True
+                    self.apply_settings()
+                    note(f"she'll chatter about every {mins:g} minutes")
             else:
-                note(f"random chatter is {'on' if self.s['chatter'] else 'off'}. use /chatter on, off or now")
+                note(f"random chatter is {'on' if self.s['chatter'] else 'off'} (about every "
+                     f"{float(self.s['chatter_minutes']):g} min). use /chatter on, off, now or every N")
         elif cmd == "screentalk":
             a = arg.lower()
             if a in ("on", "off"):
@@ -1008,6 +1597,23 @@ class Controller(QObject):
                 self.toggle_mic(self._cmd_source)
             else:
                 note(f"microphone is {'on' if self.s['mic_enabled'] else 'off'}. use /mic on, off or now")
+        elif cmd == "fx":
+            note(self.fx_command(arg))
+        elif cmd == "rexanet":
+            note(self.net_command(arg))
+        elif cmd == "update":
+            a = arg.lower()
+            if a == "install":
+                self._install_requested = True
+                if self._pending_update is None:
+                    note("checking first...")
+                    self.updater.check(manual=True)
+                else:
+                    self._maybe_install_pending()
+            elif a == "check":
+                self.check_updates(manual=True)
+            else:
+                note(f"you have v{VERSION}. use /update check or /update install")
         elif cmd == "speed":
             levels = {"fast": "low", "balanced": "medium", "smart": "high"}
             if arg.lower() in levels:

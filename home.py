@@ -51,6 +51,10 @@ SWITCHES = [
     ("chatter", "\U0001F4AC", "Random chatter"),
     ("screen_opinions", "\U0001F5A5", "Screen comments"),
     ("avatar_wander", "\U0001F43E", "Wander around"),
+    ("fx_follow_active", "\U0001F3AF", "Follow my window"),
+    ("fx_perch", "\U0001F426", "Sit on windows"),
+    ("fx_drag", "\u270B", "Drag windows"),
+    ("net_enabled", "\U0001F310", "RexaBot network"),
 ]
 
 

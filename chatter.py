@@ -81,8 +81,8 @@ class Chatter(QObject):
         self._timer.stop()
         if not self.active():
             return
-        avg = max(1, int(self.s["chatter_minutes"])) * 60
-        delay = random.uniform(40, 100) if first else random.uniform(0.5, 1.5) * avg
+        avg = max(0.25, float(self.s["chatter_minutes"])) * 60
+        delay = random.uniform(0.5, 1.5) * (min(avg, 70) if first else avg)
         self._timer.start(int(delay * 1000))
 
     def _fire(self):

@@ -1,4 +1,5 @@
 """Rexa's on-desktop avatar: a draggable picture with a changeable image and shape."""
+import base64
 import logging
 import math
 import random
@@ -6,14 +7,14 @@ import shutil
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QPropertyAnimation, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QBuffer, QByteArray, QEasingCurve, QIODevice, QPoint, QPointF, QPropertyAnimation, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QActionGroup, QColor, QFont, QGuiApplication, QIcon, QImage, QPainter, QPainterPath,
     QPen, QPixmap, QPolygonF,
 )
 from PySide6.QtWidgets import QFileDialog, QMenu, QMessageBox, QWidget
 
-from settings import DATA_DIR
+from settings import DATA_DIR, DEFAULT_AVATAR
 from widgets import clamp_to_screens
 
 log = logging.getLogger("rexa.avatar")
@@ -90,6 +91,14 @@ def shape_path(shape: str, r: QRectF) -> QPainterPath:
     return p
 
 
+def image_path(s) -> str:
+    """The picture to show: her chosen one, else the default picture shipped in assets/, else '' (purple R)."""
+    chosen = s["avatar_image"]
+    if chosen and Path(chosen).is_file():
+        return chosen
+    return str(DEFAULT_AVATAR) if DEFAULT_AVATAR.is_file() else ""
+
+
 def load_image(path: str):
     if not path or not Path(path).is_file():
         return None
@@ -106,6 +115,52 @@ def load_square(img, px: int):
     x = (scaled.width() - px) // 2
     y = (scaled.height() - px) // 2
     return QPixmap.fromImage(scaled.copy(x, y, px, px))
+
+
+_BLOB = {"key": None, "b64": ""}
+
+
+def profile_blob(s):
+    """(base64 JPEG of the picture she is using RIGHT NOW, her shape name): what other bots on the network see.
+
+    Only touches QImage (not QPixmap), so it is fine to call from the network thread. The result is cached until
+    the picture file changes, so calling it every few seconds is cheap.
+    """
+    shape = str(s["avatar_shape"])
+    path = image_path(s)
+    if not path:
+        return "", shape
+    try:
+        st = Path(path).stat()
+    except OSError:
+        return "", shape
+    key = (path, st.st_mtime_ns, st.st_size)
+    if _BLOB["key"] == key:
+        return _BLOB["b64"], shape
+    img = load_image(path)
+    if img is None:
+        return "", shape
+    px = 128
+    scaled = img.scaled(px, px, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                        Qt.TransformationMode.SmoothTransformation)
+    square = scaled.copy((scaled.width() - px) // 2, (scaled.height() - px) // 2, px, px)
+    flat = QImage(px, px, QImage.Format.Format_RGB32)   # JPEG has no transparency: flatten onto white
+    flat.fill(QColor("white"))
+    p = QPainter(flat)
+    p.drawImage(0, 0, square)
+    p.end()
+    b64 = ""
+    for quality in (85, 70, 55, 40):
+        data = QByteArray()
+        buf = QBuffer(data)
+        buf.open(QIODevice.OpenModeFlag.WriteOnly)
+        flat.save(buf, "JPG", quality)
+        buf.close()
+        b64 = base64.b64encode(bytes(data)).decode("ascii")
+        if len(b64) <= 40000:
+            break
+    _BLOB.update(key=key, b64=b64)
+    return b64, shape
 
 
 def paint_avatar(p: QPainter, rect: QRectF, shape: str, pm, border_color=None,
@@ -149,7 +204,7 @@ def render_pixmap(s, side: int = 64) -> QPixmap:
     pm.fill(Qt.GlobalColor.transparent)
     p = QPainter(pm)
     m = side / 16.0
-    sq = load_square(load_image(s["avatar_image"]), side * 2)
+    sq = load_square(load_image(image_path(s)), side * 2)
     paint_avatar(p, QRectF(m, m, side - 2 * m, side - 2 * m), s["avatar_shape"], sq, None, 0, None, False)
     p.end()
     return pm
@@ -183,7 +238,7 @@ def choose_avatar_image(parent, settings) -> bool:
 
 
 def clear_avatar_image(settings):
-    """Go back to the default purple 'R' and delete the private copy of the picture."""
+    """Go back to her default picture and delete the private copy of the chosen one."""
     for old in DATA_DIR.glob("avatar_*"):
         try:
             old.unlink()
@@ -239,7 +294,7 @@ class AvatarWidget(QWidget):
         total = size + 2 * MARGIN
         self.setFixedSize(total, total)
 
-        path = self.s["avatar_image"]
+        path = image_path(self.s)
         if path != self._img_path:
             self._img_path = path
             self._img = load_image(path)
@@ -402,6 +457,7 @@ class AvatarWidget(QWidget):
         m.addAction("Quick chat").triggered.connect(lambda: self.clicked.emit())
         m.addAction("Open full chat window").triggered.connect(lambda: self.open_chat.emit())
         m.addAction("Change image...").triggered.connect(self.pick_image)
+        m.addAction("Use the default picture").triggered.connect(self._use_default)
 
         shape_menu = m.addMenu("Shape")
         group = QActionGroup(shape_menu)
@@ -445,6 +501,10 @@ class AvatarWidget(QWidget):
         if choose_avatar_image(self, self.s):
             self.reload()
 
+    def _use_default(self):
+        clear_avatar_image(self.s)
+        self.reload()
+
 
 # ----------------------------------------------------------------------------
 # small preview used in the settings window
@@ -460,7 +520,7 @@ class AvatarPreview(QWidget):
         self.refresh()
 
     def refresh(self):
-        path = self.s["avatar_image"]
+        path = image_path(self.s)
         if path != self._path:
             self._path = path
             self._img = load_image(path)
