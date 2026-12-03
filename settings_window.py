@@ -413,11 +413,15 @@ class SettingsDialog(QDialog):
         return box
 
     def _fill_personalities(self):
-        self.personality.blockSignals(True)
-        self.personality.clear()
-        for key, label in personality_choices(self.s):
-            self.personality.addItem(label, key)
-        self.personality.blockSignals(False)
+        # restore the PREVIOUS blocked state (sync() already blocks this box); unblocking unconditionally made
+        # sync() fire currentIndexChanged -> apply_settings -> sync() ... until RecursionError
+        was_blocked = self.personality.blockSignals(True)
+        try:
+            self.personality.clear()
+            for key, label in personality_choices(self.s):
+                self.personality.addItem(label, key)
+        finally:
+            self.personality.blockSignals(was_blocked)
 
     def _chatter_preset_chosen(self, _index):
         mins = self.chatter_preset.currentData()

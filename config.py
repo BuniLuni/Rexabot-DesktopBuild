@@ -1,6 +1,6 @@
 """Things you edit once: her version, where she updates from, and which Supabase project her network uses."""
 
-VERSION = "1.2.0"   # bump this AND the GitHub release tag (v1.1.1 ...) every time you publish an update
+VERSION = "1.5.5"   # bump this AND the GitHub release tag (v1.5.5 ...) every time you publish an update
 
 # "owner/repo" of her GitHub page. Her auto-updater looks at the newest *release* of this repo.
 GITHUB_REPO = "BuniLuni/Rexa-Desktop"   # <- change to your real repo

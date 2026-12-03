@@ -22,6 +22,12 @@ echo Using: %PY%
 %PY% --version
 echo.
 
+REM ---- 1b. read the version from config.py so the release tag below is always right ----
+set "APPVER=?"
+for /f "delims=" %%V in ('%PY% -c "from config import VERSION; print(VERSION)" 2^>nul') do set "APPVER=%%V"
+echo Building Rexa v%APPVER%  (GitHub release tag must be v%APPVER%)
+echo.
+
 REM ---- 2. make sure nothing is holding the old build open ----
 taskkill /f /im Rexa.exe >nul 2>&1
 
@@ -45,7 +51,7 @@ if not exist assets mkdir assets
 set "ICON="
 if exist "assets\rexa.ico" set "ICON=--icon assets\rexa.ico"
 if not exist "assets\default_avatar.png" echo [!] assets\default_avatar.png is missing: she will use the purple R until you add it.
-echo Building (this takes a few minutes, wait for "Done")...
+echo Building v%APPVER% (this takes a few minutes, wait for "Done")...
 %PY% -m PyInstaller --noconsole --noconfirm --clean --name Rexa --paths "%CD%" ^
   --collect-all pywinauto --collect-all comtypes --collect-all _sounddevice_data ^
   --hidden-import tools --hidden-import tools_plus --hidden-import tools_extra --hidden-import agent ^
@@ -78,9 +84,9 @@ powershell -NoProfile -Command "Compress-Archive -Path 'dist\Rexa' -DestinationP
 
 echo.
 echo ==================================================
-echo  Done.  Run:  %CD%\dist\Rexa\Rexa.exe
+echo  Done - Rexa v%APPVER%.  Run:  %CD%\dist\Rexa\Rexa.exe
 echo  To ship an update: attach  %CD%\dist\Rexa-windows.zip  to a new GitHub release
-echo  whose tag is higher than the version in config.py (e.g. v1.1.1).
+echo  whose tag is v%APPVER% (it must be higher than what people already have).
 echo ==================================================
 explorer "dist"
 pause

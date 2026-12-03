@@ -1,4 +1,4 @@
-# Rexa Desktop v1.2.0
+# Rexa Desktop v1.5.5
 
 ## Before you build
 1. **Default picture**: `assets/default_avatar.png` is already her new default (swap the file to change it; optional: `assets/rexa.ico` for the .exe icon).
@@ -9,7 +9,7 @@
 
 ## Shipping an update
 Bump `VERSION` in `config.py`, run `build.bat`, then create a GitHub **release** whose tag is higher than the old one
-(e.g. `v1.1.1`) and attach `dist\Rexa-windows.zip`. Every Rexa checks on startup and every few hours, downloads it,
+(e.g. `v1.5.5`) and attach `dist\Rexa-windows.zip`. Every Rexa checks on startup and every few hours, downloads it,
 verifies the checksum, restarts and keeps her settings.
 
 ## New commands
